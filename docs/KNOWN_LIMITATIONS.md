@@ -7,5 +7,5 @@
 - Source context is synchronized to the configured API by default (up to 5,000 text files/25 MB); credential redaction is heuristic and cannot guarantee secret removal. `.env` files are checked locally but never uploaded. Use a trusted API or `--no-context-upload`.
 - `.gitignore` matching is basic. Static logic errors cannot be reliably found without relevant tests or runtime signals; no analyzer covers every language feature or bug.
 - Runtime capture is opt-in Python logging/FastAPI middleware or Node/Express helper. Applications must install/configure it; other languages and non-HTTP unlogged failures are not captured. Anomaly detection and a separate runtime dashboard are absent.
-- AI requires a Gemini key and is not locally simulated. Fix suggestions cannot be approved/applied or rolled back through the app.
+- Assistant explanations and unified-diff suggestions require a reachable Gemini or Ollama provider. Generated code is advisory; the dashboard does not apply or roll back patches. Results depend on the model and bounded, lexical source-context retrieval.
 - Analytics, notification system, scan detail UI, Docker, PostgreSQL, CI/CD and full automated E2E remain unimplemented.

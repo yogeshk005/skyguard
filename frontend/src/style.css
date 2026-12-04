@@ -39,3 +39,9 @@
 .account-menu button:hover{background:#373735}
 .scan-status{margin-top:7px!important;color:#47644f!important;font-size:10px!important}
 .ai-paused{margin-top:13px;padding:10px;border:1px solid #e7e7e2;border-radius:5px;background:#f8f8f6;color:#777;font-size:9px;line-height:1.5}
+.ai-result{margin-top:14px;padding-top:2px}
+.ai-result h4 span{margin-left:5px;color:#888;font-size:8px;font-weight:400}
+.ai-output{max-height:360px;overflow:auto;margin:7px 0 0;padding:11px;border:1px solid #e6e6e1;border-radius:5px;background:#f8f8f6;color:#393936;font-size:9px;line-height:1.65;white-space:pre-wrap;overflow-wrap:anywhere}
+.ai-diff{background:#20201f;color:#efefed;white-space:pre}
+.ai-note{display:block;margin-top:6px;color:#888;font-size:8px;line-height:1.5}
+.ai-error{margin-top:12px;padding:10px;border:1px solid #ead5d3;border-radius:5px;background:#fbf5f4;color:#8e3935;font-size:9px;line-height:1.6;overflow-wrap:anywhere}
