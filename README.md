@@ -89,7 +89,7 @@ Open http://localhost:5173
 For the deployed dashboard, install the agent package with the copyable command shown in **Connect local agent**. The current Windows command is:
 
 ```powershell
-py -m pip install "https://calm-meadow-01eab6b00.8.azurestaticapps.net/downloads/skyguard_agent-0.1.0-py3-none-any.whl"
+py -m pip install --upgrade "https://calm-meadow-01eab6b00.8.azurestaticapps.net/downloads/skyguard_agent-0.1.1-py3-none-any.whl"
 ```
 
 The wheel installs the `skyguard` command and its Python dependencies. The command is safe to rerun when updating the agent. For local development from a source checkout, continue with the steps below.

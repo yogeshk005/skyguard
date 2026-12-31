@@ -18,7 +18,7 @@ import './style.css';
 const API = import.meta.env.VITE_API_URL || 'http://127.0.0.1:8000';
 const AGENT_WHEEL_URL =
   import.meta.env.VITE_AGENT_WHEEL_URL ||
-  'https://calm-meadow-01eab6b00.8.azurestaticapps.net/downloads/skyguard_agent-0.1.0-py3-none-any.whl';
+  'https://calm-meadow-01eab6b00.8.azurestaticapps.net/downloads/skyguard_agent-0.1.1-py3-none-any.whl';
 
 function Brand({ dark = false, collapsed = false }) {
   return (
@@ -1322,7 +1322,7 @@ function App() {
                   <a
                     className="button button-secondary button-sm"
                     href={AGENT_WHEEL_URL}
-                    download="skyguard_agent-0.1.0-py3-none-any.whl"
+                    download="skyguard_agent-0.1.1-py3-none-any.whl"
                   >
                     <Icons.Download size={13} />
                     <span>Download agent</span>

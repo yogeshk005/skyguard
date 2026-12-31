@@ -60,9 +60,18 @@ def _load_connection(root: Path) -> dict | None:
 
 def _upload(result, api, project_id, token):
     body = {"project_id": project_id, "findings": result["findings"], "files_scanned": result["scanned_files"], "complete": result.get("scan_complete", False)}
-    response = requests.post(api.rstrip("/") + "/api/findings/bulk", json=body, headers={"Authorization": "Bearer " + token}, timeout=60)
-    response.raise_for_status()
-    return response.json()
+    url = api.rstrip("/") + "/api/findings/bulk"
+    headers = {"Authorization": "Bearer " + token}
+    for attempt in range(2):
+        try:
+            response = requests.post(url, json=body, headers=headers, timeout=(15, 180))
+            response.raise_for_status()
+            return response.json()
+        except (requests.Timeout, requests.ConnectionError):
+            if attempt == 1:
+                raise
+            print("[SkyGuard] Findings upload is taking longer than expected; retrying once in 3 seconds...")
+            time.sleep(3)
 
 
 def _upload_context(result, api, project_id, token):
