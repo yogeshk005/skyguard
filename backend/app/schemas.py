@@ -7,6 +7,8 @@ class RegisterIn(BaseModel):
 class LoginIn(BaseModel):
     email: str = Field(min_length=5,max_length=254)
     password: str
+class GoogleAuthIn(BaseModel):
+    credential: str = Field(min_length=10,max_length=8192)
 class ProjectIn(BaseModel):
     name: str = Field(min_length=1,max_length=120)
     root_label: Optional[str] = None
@@ -28,6 +30,8 @@ class BulkFindings(BaseModel):
     project_id: str
     findings: List[FindingIn] = Field(max_length=20000)
     files_scanned: int = Field(default=0,ge=0)
+    # Default preserves behavior for older agents; current agents always send this field.
+    complete: bool = True
 class ContextFileIn(BaseModel):
     path: str = Field(min_length=1,max_length=1000)
     content: str = Field(max_length=1_000_000)

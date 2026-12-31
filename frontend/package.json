@@ -9,10 +9,12 @@
     "preview": "vite preview --host 0.0.0.0"
   },
   "dependencies": {
+    "@tailwindcss/vite": "^4.3.5",
     "@vitejs/plugin-react": "latest",
-    "vite": "latest",
+    "framer-motion": "^15.0.4",
     "react": "latest",
-    "react-dom": "latest"
-  },
-  "devDependencies": {}
+    "react-dom": "latest",
+    "tailwindcss": "^4.3.5",
+    "vite": "latest"
+  }
 }

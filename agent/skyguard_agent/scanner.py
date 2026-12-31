@@ -381,7 +381,7 @@ def scan_project(root):
     root=Path(root).expanduser().resolve()
     if not root.is_dir(): raise ValueError(f"Project directory does not exist: {root}")
     findings=[]; scanned=0; skipped=0; jsx_paths=[]; js_paths=[]; java_paths=[]; python_paths=[]; has_typescript=False; first_python=None; first_html=None
-    context_files=[]; context_bytes=0; context_complete=True
+    context_files=[]; context_bytes=0; context_complete=True; scan_complete=True
     ignore_file=root/".gitignore"
     try: ignore_patterns=[x.strip() for x in ignore_file.read_text(encoding="utf-8").splitlines() if x.strip() and not x.lstrip().startswith("#")]
     except OSError: ignore_patterns=[]
@@ -399,11 +399,13 @@ def scan_project(root):
             if path.stat().st_size>MAX_BYTES:
                 skipped+=1
                 if is_context_file: context_complete=False
+                if path.suffix.lower() in EXTS or is_dockerfile or env_file: scan_complete=False
                 continue
             text=path.read_text(encoding="utf-8")
         except (OSError,UnicodeDecodeError):
             skipped+=1
             if is_context_file: context_complete=False
+            if path.suffix.lower() in EXTS or is_dockerfile or env_file: scan_complete=False
             continue
         scanned+=1
         lines=text.splitlines() or [""]
@@ -496,7 +498,9 @@ def scan_project(root):
                 findings.extend(_dockerfile_findings(root,path,text,lines))
         except subprocess.TimeoutExpired:
             findings.append(_finding(root,path,1,1,"Analyzer timeout","The language analyzer exceeded its time limit.","ANALYZER_WARNING","SkyGuard",lines,"LOW"))
-        if scanned>=MAX_FILES: break
+        if scanned>=MAX_FILES:
+            scan_complete=False
+            break
     if has_typescript: findings.extend(_typescript_findings(root))
     findings.extend(_java_syntax_findings(root,java_paths))
     findings.extend(_mypy_findings(root,python_paths))
@@ -516,7 +520,8 @@ def scan_project(root):
     if first_python and importlib.util.find_spec("mypy") is None:
         py_lines=first_python.read_text(encoding="utf-8",errors="replace").splitlines() or [""]
         findings.append(_finding(root,first_python,1,1,"Python type checker unavailable","Install the updated SkyGuard agent requirements to enable mypy type checks.","ANALYZER_WARNING","SkyGuard analyzer availability",py_lines,"LOW"))
+    if any(f.get("category")=="ANALYZER_WARNING" for f in findings): scan_complete=False
     if scanned>=MAX_FILES: context_complete=False
     return {"root":str(root),"scanned_files":scanned,"skipped_files":skipped,"findings":findings,
-            "context_files":context_files,"context_complete":context_complete,"context_bytes":context_bytes,
+            "context_files":context_files,"context_complete":context_complete,"context_bytes":context_bytes,"scan_complete":scan_complete,
             "limitations":"SkyGuard indexes redacted source context for supported text files and runs available syntax, lint, and type checks. Java syntax checks require a JDK; TypeScript/JSX checks require project tools/configuration. .env files are checked locally but their contents are never uploaded. Dynamic logic and runtime errors require tests, builds, or runtime monitoring. No scanner can identify every possible defect."}

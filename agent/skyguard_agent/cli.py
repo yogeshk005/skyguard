@@ -59,7 +59,7 @@ def _load_connection(root: Path) -> dict | None:
 
 
 def _upload(result, api, project_id, token):
-    body = {"project_id": project_id, "findings": result["findings"], "files_scanned": result["scanned_files"]}
+    body = {"project_id": project_id, "findings": result["findings"], "files_scanned": result["scanned_files"], "complete": result.get("scan_complete", False)}
     response = requests.post(api.rstrip("/") + "/api/findings/bulk", json=body, headers={"Authorization": "Bearer " + token}, timeout=60)
     response.raise_for_status()
     return response.json()
@@ -164,7 +164,7 @@ def _scan_once(args, *, upload=True):
                     context = {"received": 0, "manifest_files": 0}
                 else:
                     context = _upload_context(result, api, project_id, token)
-                print(f"[SkyGuard] Uploaded {uploaded.get('inserted', 0)} new finding(s); indexed {context.get('manifest_files', 0)} codebase files (updated {context.get('received', 0)}).")
+                print(f"[SkyGuard] Uploaded {uploaded.get('inserted', 0)} new finding(s); scan {'complete' if uploaded.get('complete', False) else 'partial'}; indexed {context.get('manifest_files', 0)} codebase files (updated {context.get('received', 0)}).")
             except requests.RequestException as exc:
                 upload_error = f"Upload failed: {exc}"
 

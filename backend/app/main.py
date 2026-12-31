@@ -1,15 +1,17 @@
-import base64, hashlib, hmac, json, re, secrets, time, uuid
+import base64, hashlib, hmac, json, re, secrets, time, uuid, urllib.request, urllib.parse
 from fastapi import FastAPI, HTTPException, Depends, Header
 from fastapi.middleware.cors import CORSMiddleware
-from .config import CORS_ORIGINS, JWT_SECRET, TOKEN_TTL_HOURS
+from .config import CORS_ORIGINS, GOOGLE_CLIENT_ID, JWT_SECRET, TOKEN_TTL_HOURS, validate_runtime_config
 from .db import init_db, connect, now
-from .schemas import ProjectIn, BulkFindings, ContextSync, StatusIn, RegisterIn, LoginIn, RuntimeLogIn
+from .schemas import ProjectIn, BulkFindings, ContextSync, StatusIn, RegisterIn, LoginIn, GoogleAuthIn, RuntimeLogIn
 from .ai import ask_assistant
 
 app=FastAPI(title="SkyGuard API",version="0.2.0",description="Standalone codebase error intelligence platform")
 app.add_middleware(CORSMiddleware,allow_origins=CORS_ORIGINS,allow_origin_regex=r"https?://(localhost|127\.0\.0\.1)(:\d+)?",allow_credentials=True,allow_methods=["GET","POST","DELETE"],allow_headers=["Authorization","Content-Type"])
 @app.on_event("startup")
-def startup(): init_db()
+def startup():
+    validate_runtime_config()
+    init_db()
 @app.get("/api/health")
 def health(): return {"status":"ok","service":"skyguard-api"}
 
@@ -23,12 +25,12 @@ def _check_password(pw,stored):
         return hmac.compare_digest(_password_hash(pw,salt).split(".")[1],d)
     except Exception: return False
 def _jwt(uid):
-    secret=(JWT_SECRET or "skyguard-local-development-secret-change-before-deploy").encode()
+    secret=JWT_SECRET.encode()
     head=_b64(b'{"alg":"HS256","typ":"JWT"}'); body=_b64(json.dumps({"sub":uid,"exp":int(time.time())+TOKEN_TTL_HOURS*3600}).encode())
     msg=f"{head}.{body}"; return msg+"."+_b64(hmac.new(secret,msg.encode(),hashlib.sha256).digest())
 def _decode(token):
     try:
-        a,b,s=token.split("."); secret=(JWT_SECRET or "skyguard-local-development-secret-change-before-deploy").encode()
+        a,b,s=token.split("."); secret=JWT_SECRET.encode()
         expected=_b64(hmac.new(secret,f"{a}.{b}".encode(),hashlib.sha256).digest())
         if not hmac.compare_digest(expected,s): raise ValueError()
         payload=json.loads(base64.urlsafe_b64decode(b+"="*(-len(b)%4)))
@@ -64,6 +66,30 @@ def login(body:LoginIn):
     with connect() as c: row=c.execute("SELECT * FROM users WHERE email=?",(body.email.strip().lower(),)).fetchone()
     if not row or not _check_password(body.password,row["password_hash"]): raise HTTPException(401,"Incorrect email or password")
     return {"access_token":_jwt(row["id"]),"token_type":"bearer","user":{"id":row["id"],"email":row["email"]}}
+@app.get("/api/auth/providers")
+def auth_providers():
+    return {"email_password":True,"google":bool(GOOGLE_CLIENT_ID),"google_client_id":GOOGLE_CLIENT_ID or None}
+def _verify_google_id_token(credential:str):
+    if not GOOGLE_CLIENT_ID: raise HTTPException(503,"Google Sign-In is not configured. Set GOOGLE_CLIENT_ID in backend/.env.")
+    url="https://oauth2.googleapis.com/tokeninfo?"+urllib.parse.urlencode({"id_token":credential})
+    try:
+        with urllib.request.urlopen(url,timeout=6) as resp: payload=json.loads(resp.read().decode("utf-8"))
+    except Exception: raise HTTPException(401,"Could not verify Google sign-in token")
+    if payload.get("aud")!=GOOGLE_CLIENT_ID or str(payload.get("email_verified","")).lower()!="true":
+        raise HTTPException(401,"Google account email could not be verified")
+    email=(payload.get("email") or "").strip().lower()
+    if not email: raise HTTPException(401,"Google account did not provide an email address")
+    return email
+@app.post("/api/auth/google")
+def google_auth(body:GoogleAuthIn):
+    email=_verify_google_id_token(body.credential)
+    with connect() as c:
+        row=c.execute("SELECT id,email FROM users WHERE email=?",(email,)).fetchone()
+        if row: uid=row["id"]
+        else:
+            uid="usr_"+uuid.uuid4().hex
+            c.execute("INSERT INTO users VALUES(?,?,?,?)",(uid,email,_password_hash(secrets.token_urlsafe(32)),now()))
+    return {"access_token":_jwt(uid),"token_type":"bearer","user":{"id":uid,"email":email}}
 @app.get("/api/auth/me")
 def me(user=Depends(current_user)): return user
 
@@ -153,7 +179,7 @@ def clear_project_context(project_id:str,authorization:str|None=Header(default=N
 def project_context_manifest(project_id:str,summary:bool=False,user=Depends(current_user)):
     owned_project(project_id,user["id"])
     with connect() as c:
-        count=c.execute("SELECT COUNT(*) FROM project_context_files WHERE project_id=?",(project_id,)).fetchone()[0]
+        count=c.execute("SELECT COUNT(*) AS count FROM project_context_files WHERE project_id=?",(project_id,)).fetchone()["count"]
         state=c.execute("SELECT complete,manifest_files,updated_at FROM project_context_state WHERE project_id=?",(project_id,)).fetchone()
         rows=[] if summary else c.execute("SELECT file_path,length(content) AS size_bytes,sha256,updated_at FROM project_context_files WHERE project_id=? ORDER BY file_path",(project_id,)).fetchall()
     return {"files":[dict(r) for r in rows],"count":count,"complete":bool(state["complete"]) if state else False,"updated_at":state["updated_at"] if state else None}
@@ -176,17 +202,16 @@ def ingest(body:BulkFindings,authorization:str|None=Header(default=None)):
             (fid,p["id"],f.fingerprint,f.title,f.severity.upper(),f.category,f.message,f.file_path,f.line,f.column,f.analyzer,f.code_snippet,"open",now()))
             if existed: updated+=1
             else: inserted+=1
-        # Bulk ingestion represents a complete local static scan. Remove static findings
-        # absent from this scan so corrected code does not keep showing stale issues.
+        # Reconcile only when the agent confirms every supported file/analyzer was checked.
         existing=c.execute("SELECT fingerprint FROM findings WHERE project_id=? AND category NOT IN ('RUNTIME_ERROR','HTTP_ERROR')",(p["id"],)).fetchall()
         stale=[row["fingerprint"] for row in existing if row["fingerprint"] not in incoming]
         removed=0
-        if stale:
+        if body.complete and stale:
             marks=",".join("?" for _ in stale)
             removed=c.execute(f"DELETE FROM findings WHERE project_id=? AND fingerprint IN ({marks})",(p["id"],*stale)).rowcount
         sid="scn_"+uuid.uuid4().hex[:12]
-        c.execute("INSERT INTO scans VALUES(?,?,?,?,?,?,?,?)",(sid,p["id"],started,now(),body.files_scanned,len(body.findings),"full","completed"))
-    return {"received":len(body.findings),"inserted":inserted,"updated":updated,"removed":removed,"scan_id":sid}
+        c.execute("INSERT INTO scans VALUES(?,?,?,?,?,?,?,?)",(sid,p["id"],started,now(),body.files_scanned,len(body.findings),"full","completed" if body.complete else "partial"))
+    return {"received":len(body.findings),"inserted":inserted,"updated":updated,"removed":removed,"scan_id":sid,"complete":body.complete}
 @app.get("/api/projects/{project_id}/findings")
 def list_findings(project_id:str,status:str|None=None,severity:str|None=None,user=Depends(current_user)):
     owned_project(project_id,user["id"])
@@ -295,9 +320,9 @@ def runtime_log(project_id:str,body:RuntimeLogIn,authorization:str|None=Header(d
             http_code=re.match(r"HTTP error response:\s*(\d{3})",safe_message)
             severity="HIGH" if level in {"ERROR","CRITICAL","FATAL"} or (http_code and int(http_code.group(1))>=500) else "MEDIUM"
             category="HTTP_ERROR" if is_http_error else "RUNTIME_ERROR"
-            c.execute("""INSERT OR IGNORE INTO findings
+            c.execute("""INSERT INTO findings
             (id,project_id,fingerprint,title,severity,category,message,file_path,line,column_no,analyzer,code_snippet,status,created_at)
-            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",("fnd_"+uuid.uuid4().hex[:12],p["id"],fp,title,severity,category,safe_message,body.file_path,body.line,1,"SkyGuard Python runtime monitoring",trace[-6000:],"open",now()))
+            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(project_id,fingerprint) DO NOTHING""",("fnd_"+uuid.uuid4().hex[:12],p["id"],fp,title,severity,category,safe_message,body.file_path,body.line,1,"SkyGuard Python runtime monitoring",trace[-6000:],"open",now()))
     return {"accepted":True,"finding_created":level in {"ERROR","CRITICAL","FATAL"} or is_http_error}
 @app.get("/api/projects/{project_id}/runtime-logs")
 def list_runtime_logs(project_id:str,user=Depends(current_user)):

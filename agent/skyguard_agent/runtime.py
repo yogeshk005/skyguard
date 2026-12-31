@@ -1,5 +1,6 @@
 """Opt-in Python runtime error forwarding to a SkyGuard project."""
 import logging
+from queue import Full, Queue
 import re
 import threading
 import traceback
@@ -20,7 +21,7 @@ def _send_event(api_url, project_id, token, timeout, payload):
 
 
 class SkyGuardLogHandler(logging.Handler):
-    """Forward ERROR+ records (including exception tracebacks) to SkyGuard."""
+    """Queue ERROR+ records so network delivery never blocks application threads."""
 
     def __init__(self, api_url: str, project_id: str, token: str, timeout: float = 4.0, project_root: str | None = None):
         super().__init__(level=logging.ERROR)
@@ -29,12 +30,24 @@ class SkyGuardLogHandler(logging.Handler):
         self.token = token
         self.timeout = timeout
         self.project_root = Path(project_root).resolve() if project_root else None
-        self._local = threading.local()
+        self._events = Queue(maxsize=256)
+        self.delivery_failures = 0
+        self.dropped_events = 0
+        self._worker = threading.Thread(target=self._deliver, name="skyguard-log-forwarder", daemon=True)
+        self._worker.start()
+
+    def _deliver(self):
+        while True:
+            payload = self._events.get()
+            try:
+                _send_event(self.api_url, self.project_id, self.token, self.timeout, payload)
+            except Exception:
+                # Do not log through the application's handlers from this worker.
+                self.delivery_failures += 1
+            finally:
+                self._events.task_done()
 
     def emit(self, record: logging.LogRecord) -> None:
-        # Never let network failures recursively produce more log records.
-        if getattr(self._local, "sending", False):
-            return
         try:
             message = self.format(record)
             stack = "".join(traceback.format_exception(*record.exc_info)) if record.exc_info else ""
@@ -51,26 +64,29 @@ class SkyGuardLogHandler(logging.Handler):
                 file_path = Path(file_path).resolve().relative_to(self.project_root).as_posix() if self.project_root else Path(file_path).name
             except (OSError, ValueError):
                 file_path = Path(file_path).name
-            self._local.sending = True
-            _send_event(self.api_url,self.project_id,self.token,self.timeout,
-                {"level": record.levelname, "message": message[:6000], "stack_trace": stack[:12000],
-                 "file_path": file_path[:1000], "line": line})
+            payload = {"level": record.levelname, "message": message[:6000], "stack_trace": stack[:12000],
+                       "file_path": file_path[:1000], "line": line}
+            try:
+                self._events.put_nowait(payload)
+            except Full:
+                self.dropped_events += 1
         except Exception:
-            # Keep application behavior unchanged if SkyGuard is unavailable.
-            self.handleError(record)
-        finally:
-            self._local.sending = False
+            # A reporting failure must never affect the monitored application.
+            self.delivery_failures += 1
 
 
 def configure_runtime_monitoring(api_url: str, project_id: str, token: str,
                                  logger_names=("", "uvicorn.error"), level=logging.ERROR, project_root: str | None = None):
     """Attach a handler to root and selected loggers; safe to call more than once."""
-    handler = SkyGuardLogHandler(api_url, project_id, token, project_root=project_root)
-    handler.setLevel(level)
-    handler.setFormatter(logging.Formatter("%(levelname)s %(name)s: %(message)s"))
-    for name in logger_names:
-        target = logging.getLogger(name)
-        if not any(isinstance(h, SkyGuardLogHandler) and h.project_id == project_id for h in target.handlers):
+    targets = [logging.getLogger(name) for name in logger_names]
+    handler = next((h for target in targets for h in target.handlers
+                    if isinstance(h, SkyGuardLogHandler) and h.project_id == project_id), None)
+    if handler is None:
+        handler = SkyGuardLogHandler(api_url, project_id, token, project_root=project_root)
+        handler.setLevel(level)
+        handler.setFormatter(logging.Formatter("%(levelname)s %(name)s: %(message)s"))
+    for target in targets:
+        if handler not in target.handlers:
             target.addHandler(handler)
     return handler
 
