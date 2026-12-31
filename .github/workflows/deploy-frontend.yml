@@ -1,0 +1,85 @@
+name: Deploy SkyGuard dashboard
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'frontend/**'
+      - 'agent/**'
+      - '.github/workflows/deploy-frontend.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: skyguard-frontend-production
+  cancel-in-progress: true
+
+jobs:
+  build-and-deploy:
+    runs-on: ubuntu-latest
+    env:
+      AZURE_CLIENT_ID: ccdfb72e-1a59-4d71-853c-d1792eba0659
+      AZURE_TENANT_ID: 95136718-64fa-4a5e-8eff-410271f77577
+      AZURE_SUBSCRIPTION_ID: f7acfc51-662f-4334-90dd-4866805c7cb9
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Sign in to Azure with GitHub OIDC
+        uses: azure/login@v2
+        with:
+          client-id: ${{ env.AZURE_CLIENT_ID }}
+          tenant-id: ${{ env.AZURE_TENANT_ID }}
+          subscription-id: ${{ env.AZURE_SUBSCRIPTION_ID }}
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Build downloadable agent wheel
+        run: |
+          python -m pip install --upgrade build
+          rm -f frontend/public/downloads/*.whl
+          python -m build --wheel --outdir frontend/public/downloads agent
+          wheel_file=$(find frontend/public/downloads -maxdepth 1 -name 'skyguard_agent-*.whl' -printf '%f\n' | head -n 1)
+          test -n "$wheel_file"
+          echo "VITE_AGENT_WHEEL_URL=https://calm-meadow-01eab6b00.8.azurestaticapps.net/downloads/$wheel_file" >> "$GITHUB_ENV"
+          echo "VITE_API_URL=https://skyguard-api.grayisland-7bc4843d.centralindia.azurecontainerapps.io" >> "$GITHUB_ENV"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Build dashboard
+        working-directory: frontend
+        run: |
+          npm ci
+          npm run build
+
+      - name: Get one-run Static Web Apps deployment token
+        id: static-token
+        run: |
+          token=$(az staticwebapp secrets list \
+            --name skyguard-dashboard-7f31 \
+            --resource-group skyguard-deployment-rg \
+            --query properties.apiKey -o tsv)
+          if [ -z "$token" ]; then
+            echo "Azure did not return a Static Web Apps deployment token." >&2
+            exit 1
+          fi
+          echo "::add-mask::$token"
+          echo "token=$token" >> "$GITHUB_OUTPUT"
+
+      - name: Publish dashboard and agent wheel
+        uses: Azure/static-web-apps-deploy@v1
+        with:
+          azure_static_web_apps_api_token: ${{ steps.static-token.outputs.token }}
+          action: upload
+          app_location: frontend
+          output_location: dist
+          skip_app_build: true
+          skip_api_build: true

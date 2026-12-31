@@ -1,19 +1,109 @@
-import base64, hashlib, hmac, json, re, secrets, time, uuid, urllib.request, urllib.parse
-from fastapi import FastAPI, HTTPException, Depends, Header
+import asyncio, base64, hashlib, hmac, json, logging, re, secrets, threading, time, uuid, urllib.request, urllib.parse
+from fastapi import FastAPI, HTTPException, Depends, Header, Request
 from fastapi.middleware.cors import CORSMiddleware
-from .config import CORS_ORIGINS, GOOGLE_CLIENT_ID, JWT_SECRET, TOKEN_TTL_HOURS, validate_runtime_config
+from fastapi.responses import JSONResponse
+from starlette.middleware.trustedhost import TrustedHostMiddleware
+from .config import ALLOWED_HOSTS, APP_ENV, CORS_ORIGINS, DATABASE_URL, GOOGLE_CLIENT_ID, JWT_SECRET, MAX_REQUEST_BYTES, TOKEN_TTL_HOURS, validate_runtime_config
 from .db import init_db, connect, now
 from .schemas import ProjectIn, BulkFindings, ContextSync, StatusIn, RegisterIn, LoginIn, GoogleAuthIn, RuntimeLogIn
 from .ai import ask_assistant
 
-app=FastAPI(title="SkyGuard API",version="0.2.0",description="Standalone codebase error intelligence platform")
-app.add_middleware(CORSMiddleware,allow_origins=CORS_ORIGINS,allow_origin_regex=r"https?://(localhost|127\.0\.0\.1)(:\d+)?",allow_credentials=True,allow_methods=["GET","POST","DELETE"],allow_headers=["Authorization","Content-Type"])
+PRODUCTION = APP_ENV in {"prod", "production"}
+app=FastAPI(title="SkyGuard API",version="0.2.0",description="Standalone codebase error intelligence platform",
+            docs_url=None if PRODUCTION else "/docs",redoc_url=None if PRODUCTION else "/redoc",
+            openapi_url=None if PRODUCTION else "/openapi.json")
+app.add_middleware(CORSMiddleware,allow_origins=CORS_ORIGINS,
+                   allow_origin_regex=None if PRODUCTION else r"https?://(localhost|127\.0\.0\.1)(:\d+)?",
+                   allow_credentials=True,allow_methods=["GET","POST","DELETE"],allow_headers=["Authorization","Content-Type"])
+app.add_middleware(TrustedHostMiddleware,allowed_hosts=ALLOWED_HOSTS if PRODUCTION else ["*"])
 @app.on_event("startup")
 def startup():
     validate_runtime_config()
     init_db()
 @app.get("/api/health")
 def health(): return {"status":"ok","service":"skyguard-api"}
+
+
+_rate_cleanup_lock = threading.Lock()
+_last_rate_cleanup = 0
+
+
+def _rate_policy(method, path):
+    if method == "POST":
+        if path == "/api/auth/login": return "login", 10, 60
+        if path == "/api/auth/register": return "register", 5, 3600
+        if path == "/api/auth/google": return "google-login", 10, 60
+        if path == "/api/findings/bulk": return "finding-upload", 30, 60
+        if re.fullmatch(r"/api/findings/[^/]+/(?:explain|suggest-fix)", path): return "ai-request", 10, 60
+        if re.fullmatch(r"/api/projects/[^/]+/runtime-logs", path): return "runtime-event", 120, 60
+    if path.startswith("/api/"):
+        return "api-general", 600, 60
+    return None
+
+
+def _consume_rate_limit(scope, subject, limit, window_seconds):
+    global _last_rate_cleanup
+    epoch = int(time.time())
+    window_start = epoch - epoch % window_seconds
+    subject_hash = hashlib.sha256(subject.encode("utf-8", "replace")).hexdigest()
+    with connect() as c:
+        c.execute("""INSERT INTO rate_limit_buckets(scope,subject_hash,window_start,hits) VALUES(?,?,?,1)
+        ON CONFLICT(scope,subject_hash) DO UPDATE SET
+          hits=CASE WHEN rate_limit_buckets.window_start=excluded.window_start THEN rate_limit_buckets.hits+1 ELSE 1 END,
+          window_start=excluded.window_start""", (scope, subject_hash, window_start))
+        row = c.execute("SELECT hits FROM rate_limit_buckets WHERE scope=? AND subject_hash=?", (scope, subject_hash)).fetchone()
+        hits = row["hits"] if DATABASE_URL else row[0]
+        if epoch - _last_rate_cleanup > 3600:
+            with _rate_cleanup_lock:
+                if epoch - _last_rate_cleanup > 3600:
+                    c.execute("DELETE FROM rate_limit_buckets WHERE window_start < ?", (epoch - 86400,))
+                    _last_rate_cleanup = epoch
+    return hits <= limit, max(1, window_start + window_seconds - epoch), max(0, limit - hits)
+
+
+def _secure_response(response, request):
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
+    if request.url.path.startswith("/api/"):
+        response.headers["Cache-Control"] = "no-store"
+    if PRODUCTION:
+        response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
+    return response
+
+
+@app.middleware("http")
+async def deployment_controls(request: Request, call_next):
+    content_length = request.headers.get("content-length")
+    if content_length:
+        try:
+            if int(content_length) > MAX_REQUEST_BYTES:
+                return _secure_response(JSONResponse({"detail": "Request body exceeds the configured size limit."}, status_code=413), request)
+        except ValueError:
+            return _secure_response(JSONResponse({"detail": "Invalid Content-Length header."}, status_code=400), request)
+
+    policy = _rate_policy(request.method, request.url.path)
+    rate_headers = {}
+    if policy:
+        scope, limit, window_seconds = policy
+        subject = request.client.host if request.client else "unknown-client"
+        try:
+            allowed, retry_after, remaining = await asyncio.to_thread(
+                _consume_rate_limit, scope, subject, limit, window_seconds
+            )
+        except Exception:
+            logging.getLogger("skyguard.security").exception("Rate-limit storage is unavailable")
+            return _secure_response(JSONResponse({"detail": "Request protection is temporarily unavailable."}, status_code=503), request)
+        rate_headers = {"X-RateLimit-Limit": str(limit), "X-RateLimit-Remaining": str(remaining)}
+        if not allowed:
+            rate_headers["Retry-After"] = str(retry_after)
+            return _secure_response(JSONResponse({"detail": "Too many requests. Please try again later."}, status_code=429, headers=rate_headers), request)
+
+    response = await call_next(request)
+    for key, value in rate_headers.items():
+        response.headers[key] = value
+    return _secure_response(response, request)
 
 def _b64(v): return base64.urlsafe_b64encode(v).rstrip(b"=").decode()
 def _password_hash(pw,salt=None):

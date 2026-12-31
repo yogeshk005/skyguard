@@ -53,11 +53,11 @@ py -c "import secrets; print(secrets.token_urlsafe(48))"
 uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
 ```
 
-Local development creates a random process-only JWT secret if `JWT_SECRET` is empty; active sessions expire when the API restarts. For deployment, set `APP_ENV=production` and a persistent random `JWT_SECRET`. This checkout intentionally refuses production startup until PostgreSQL/migrations and deployment protections are implemented.
+Local development creates a random process-only JWT secret if `JWT_SECRET` is empty; active sessions expire when the API restarts. For deployment, set `APP_ENV=production` with the required PostgreSQL URL, persistent random `JWT_SECRET`, exact `CORS_ORIGINS`, and `ALLOWED_HOSTS` values. The API refuses production startup if these settings are missing or unsafe.
 
 API docs: http://127.0.0.1:8000/docs
 
-Local development uses SQLite by default. To use PostgreSQL, install the backend requirements and set `DATABASE_URL` in `backend/.env` to a PostgreSQL connection URL. PostgreSQL schema creation runs on API startup. For example:
+Local development uses SQLite by default, or Neon PostgreSQL when `DATABASE_URL` is available in `backend/.env` or the repository-root `.env.local`. PostgreSQL schema creation and versioned migrations run on API startup. For example:
 
 ```env
 DATABASE_URL=postgresql://skyguard_user:YOUR_PASSWORD@your-postgres-host:5432/skyguard?sslmode=require
@@ -72,6 +72,8 @@ py scripts/migrate_sqlite_to_postgres.py --sqlite-path data/skyguard.db
 
 The script creates the SkyGuard tables and copies users, projects, scans, findings, runtime logs, and indexed source context. It leaves SQLite untouched and skips records already present in PostgreSQL. Back up both databases before migration and verify the copied counts before switching the backend.
 
+For a hosted API, set `APP_ENV=production`, `DATABASE_URL` to PostgreSQL, `JWT_SECRET` to a persistent random value, `CORS_ORIGINS` to the exact HTTPS dashboard origin, and `ALLOWED_HOSTS` to the exact API hostname. The API rejects production startup if these are missing or unsafe. It applies database-backed limits to sign-in, registration, Google sign-in, AI requests, finding uploads, and runtime events; it also applies request-size and security-header controls. Configure the hosting ingress to forward client IP information only from its trusted proxy.
+
 ### 2. Frontend (new terminal)
 
 ```powershell
@@ -83,6 +85,14 @@ npm run dev
 Open http://localhost:5173
 
 ### 3. Scan a project with the local agent
+
+For the deployed dashboard, install the agent package with the copyable command shown in **Connect local agent**. The current Windows command is:
+
+```powershell
+py -m pip install "https://calm-meadow-01eab6b00.8.azurestaticapps.net/downloads/skyguard_agent-0.1.0-py3-none-any.whl"
+```
+
+The wheel installs the `skyguard` command and its Python dependencies. The command is safe to rerun when updating the agent. For local development from a source checkout, continue with the steps below.
 
 ```powershell
 cd agent
@@ -186,5 +196,6 @@ Start Ollama and run `ollama pull qwen2.5-coder:3b`; then restart the backend so
 - By default, the agent sends a bounded, heuristically redacted text-source index to the configured API. `.env` values are excluded; source is stored for project-aware explanations. Use a trusted API endpoint or `--no-context-upload` to clear and disable the index.
 - Review AI suggestions before applying them. This starter does not automatically modify project files.
 - Do not scan projects you do not own or have permission to inspect.
-- Do not expose the API publicly without authentication, HTTPS, rate limiting, tenant isolation and deployment hardening.
-- Local development without a configured secret uses a random process-only signing key; sessions expire when the backend restarts. `APP_ENV=production` currently makes startup fail closed until production storage and deployment controls are added.
+- The Azure student deployment uses HTTPS, owner-scoped APIs, project tokens, PostgreSQL-backed rate limits, exact production CORS/host allowlists, request-size limits and security headers. It is a demonstration deployment; add monitoring, backups, and an external security review before relying on it for sensitive or business-critical projects.
+- Local development without a configured secret uses a random process-only signing key; sessions expire when the backend restarts. The deployed API uses a persistent signing key stored in Azure Container Apps secrets.
+- The hosted deployment currently has email/password sign-in. Google sign-in is disabled until a Google OAuth client ID is added to the backend and the hosted frontend origin is authorized in Google Cloud. The deployed AI endpoints also need a configured Gemini key or a reachable hosted Ollama service; `127.0.0.1` inside the cloud container cannot reach Ollama on a developer's PC.

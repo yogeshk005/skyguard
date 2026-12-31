@@ -6,7 +6,7 @@ class RegisterIn(BaseModel):
     password: str = Field(min_length=10, max_length=200)
 class LoginIn(BaseModel):
     email: str = Field(min_length=5,max_length=254)
-    password: str
+    password: str = Field(min_length=1,max_length=200)
 class GoogleAuthIn(BaseModel):
     credential: str = Field(min_length=10,max_length=8192)
 class ProjectIn(BaseModel):

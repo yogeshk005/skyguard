@@ -5,11 +5,13 @@ Rows already present in PostgreSQL are left untouched, so rerunning is safe.
 """
 import argparse
 import sqlite3
+import sys
 from contextlib import closing
 from pathlib import Path
 
 import psycopg
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from app.config import DATABASE_URL, DB_PATH
 from app.db import init_db
 

@@ -1,0 +1,58 @@
+name: Deploy SkyGuard API
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'backend/**'
+      - '.github/workflows/deploy-api.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: skyguard-api-production
+  cancel-in-progress: true
+
+jobs:
+  build-and-deploy:
+    runs-on: ubuntu-latest
+    env:
+      AZURE_CLIENT_ID: ccdfb72e-1a59-4d71-853c-d1792eba0659
+      AZURE_TENANT_ID: 95136718-64fa-4a5e-8eff-410271f77577
+      AZURE_SUBSCRIPTION_ID: f7acfc51-662f-4334-90dd-4866805c7cb9
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Prepare clean container build context
+        run: |
+          rm -rf deploy/backend
+          mkdir -p deploy/backend
+          cp -R backend/app deploy/backend/
+          cp backend/requirements.txt backend/Dockerfile deploy/backend/
+
+      - name: Sign in to Azure with GitHub OIDC
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Build and push API image, then update Container Apps
+        env:
+          ACR_NAME: caa861bc87ecacr
+          RESOURCE_GROUP: skyguard-deployment-rg
+          CONTAINER_APP: skyguard-api
+          IMAGE_TAG: ${{ github.sha }}
+        run: |
+          az acr login --name "$ACR_NAME"
+          image="$ACR_NAME.azurecr.io/skyguard-api:$IMAGE_TAG"
+          docker build --file deploy/backend/Dockerfile --tag "$image" deploy/backend
+          docker push "$image"
+          az containerapp update \
+            --name "$CONTAINER_APP" \
+            --resource-group "$RESOURCE_GROUP" \
+            --image "$image" \
+            --output none

@@ -16,6 +16,9 @@ import { pressProps, SPRING_SNAPPY } from './motion/variants.js';
 import './style.css';
 
 const API = import.meta.env.VITE_API_URL || 'http://127.0.0.1:8000';
+const AGENT_WHEEL_URL =
+  import.meta.env.VITE_AGENT_WHEEL_URL ||
+  'https://calm-meadow-01eab6b00.8.azurestaticapps.net/downloads/skyguard_agent-0.1.0-py3-none-any.whl';
 
 function Brand({ dark = false, collapsed = false }) {
   return (
@@ -599,6 +602,7 @@ function App() {
   const command = refreshServiceMode
     ? `py -m skyguard_agent connect "${projectPath}" --api ${API} --project-id ${pid} --token ${projectToken}\npy -m skyguard_agent serve "${projectPath}"`
     : `py -m skyguard_agent ${watchMode ? 'watch' : 'scan'} "${projectPath}" --api ${API} --project-id ${pid} --token ${projectToken}`;
+  const agentInstallCommand = `py -m pip install "${AGENT_WHEEL_URL}"`;
 
   async function copyText(text, label = 'Copied to clipboard') {
     try {
@@ -1232,8 +1236,9 @@ function App() {
                     <div className="eyebrow">LOCAL AGENT</div>
                     <h2>Connect {active?.name || 'your project'}</h2>
                     <p>
-                      Run this from the SkyGuard agent folder. Replace the sample path
-                      with your project’s absolute path.
+                      Install the agent once with the command below. Then run the scan
+                      command from any folder, replacing the sample path with your local
+                      project path.
                     </p>
                   </div>
                   <div className="connect-actions">
@@ -1307,12 +1312,29 @@ function App() {
                 </p>
                 <pre className="code-block">
                   <code>
-                    cd C:\path\to\SkyGuard-project\agent{'\n'}
-                    pip install -r requirements.txt{'\n'}
+                    # Install the agent once{'\n'}
+                    {agentInstallCommand}{'\n\n'}
+                    # Then scan this project{'\n'}
                     {command}
                   </code>
                 </pre>
                 <div className="code-actions">
+                  <a
+                    className="button button-secondary button-sm"
+                    href={AGENT_WHEEL_URL}
+                    download="skyguard_agent-0.1.0-py3-none-any.whl"
+                  >
+                    <Icons.Download size={13} />
+                    <span>Download agent</span>
+                  </a>
+                  <button
+                    type="button"
+                    className="button button-secondary button-sm"
+                    onClick={() => copyText(agentInstallCommand, 'Agent install command copied')}
+                  >
+                    <Icons.Copy size={13} />
+                    <span>Copy install command</span>
+                  </button>
                   <button
                     type="button"
                     className="button button-primary button-sm"
