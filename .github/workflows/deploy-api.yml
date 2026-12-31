@@ -31,10 +31,7 @@ jobs:
       - name: Sign in to Azure
         uses: azure/login@v2
         with:
-          client-id: ccdfb72e-1a59-4d71-853c-d1792eba0659
-          tenant-id: 95136718-64fa-4a5e-8eff-410271f77577
-          subscription-id: f7acfc51-662f-4334-90dd-4866805c7cb9
-          client-secret: ${{ secrets.AZURE_CLIENT_SECRET }}
+          creds: ${{ secrets.AZURE_CREDENTIALS }}
 
       - name: Build and push API image, then update Container Apps
         env:
