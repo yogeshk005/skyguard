@@ -19,7 +19,7 @@ The workflows in `.github/workflows/` deploy from `main`:
 - Changes under `backend/` rebuild and push the API image to ACR and update the Container App revision.
 - Both workflows also support manual runs from the GitHub Actions page.
 
-GitHub Actions signs in to Azure using OIDC. The Azure app trusts only this repository's `main` branch and is scoped to the SkyGuard resource group, with `AcrPush` on the SkyGuard registry. No long-lived Azure client secret is stored in GitHub. The frontend workflow obtains a Static Web Apps deployment token from Azure for that run and masks it in the workflow logs.
+GitHub Actions uses the repository secrets `AZURE_CLIENT_SECRET` and `AZURE_STATIC_WEB_APPS_API_TOKEN`. The Azure service principal has `Contributor` only on the SkyGuard resource group and `AcrPush` on the SkyGuard registry. The frontend secret is the deployment token for this Static Web App. Rotate both secrets if they are exposed, and update the GitHub Actions secrets when rotating them.
 
 The non-secret API and agent wheel URLs are saved in `frontend/.env.production`. The dashboard's **Download agent** button downloads the wheel, and its install command uses the same URL. Increment `agent/pyproject.toml`'s version when releasing an updated agent; the workflow builds the matching wheel and uses its versioned URL.
 
